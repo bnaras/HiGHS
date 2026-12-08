@@ -38,6 +38,7 @@ jobs:
           export CFLAGS="$(R CMD config CFLAGS) -g"
           export CXXFLAGS="$(R CMD config CXXFLAGS) -DNDEBUG -g"
           export PROBE_CMAKE_ARGS="-DCMAKE_SHARED_LINKER_FLAGS=-static-libgcc"
+          export PROBE_GDB_TRACE=1
           bash .github/ci-debug/ci.sh ci-work "Unix Makefiles"
 
   msys2:
@@ -115,9 +116,13 @@ jobs:
             /c/msys64/usr/bin/pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-gdb || true
             export PATH="$PATH:/c/msys64/ucrt64/bin"
           fi
-          command -v gdb
+          command -v gdb nm
+          dll="$(cygpath -u "$(Rscript -e 'cat(system.file("libs", "x64", "highs.dll", package = "highs"))')")"
+          ls -l "$dll"
+          echo "=== SYMBOLS in highs.dll"
+          nm "$dll" | grep -i 'emutls\|cxa_thread_atexit\|tls_atexit' | head -n 40
           rterm="$(cygpath -u "$(Rscript -e 'cat(R.home("bin"))')")/Rterm.exe"
           ls -l "$rterm"
-          gdb -batch -ex run -ex bt -ex 'info threads' -ex 'thread apply all bt' \
-            -ex 'info sharedlibrary' --args "$rterm" --no-echo --no-restore \
-            --file=.github/ci-debug/r_probe.R
+          echo "=== GDB TRACE"
+          gdb -batch -x .github/ci-debug/trace.gdb --args "$rterm" --no-echo \
+            --no-restore --file=.github/ci-debug/r_probe.R || true

@@ -25,21 +25,30 @@
 static std::atomic<int> disposed{0};
 static std::atomic<int> destroyed{0};
 
+#ifdef _MSC_VER
+#define PROBE_NOINLINE __declspec(noinline)
+#else
+#define PROBE_NOINLINE __attribute__((noinline))
+#endif
+
 struct Handle {
   int* ptr{nullptr};
   bool isMain{false};
 
-  void dispose() {
-    if (ptr == nullptr) return;
-    delete ptr;
-    ptr = nullptr;
-    ++disposed;
-  }
+  // Not inline, so that a debugger can stop in it (trace.gdb).
+  PROBE_NOINLINE void dispose();
   ~Handle() {
     dispose();
     ++destroyed;
   }
 };
+
+void Handle::dispose() {
+  if (ptr == nullptr) return;
+  delete ptr;
+  ptr = nullptr;
+  ++disposed;
+}
 
 // File-level statics, as HiGHS has them on Windows.
 static thread_local int* threadLocalPlain{nullptr};
