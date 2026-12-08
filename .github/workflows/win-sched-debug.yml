@@ -1,0 +1,123 @@
+# TEMPORARY (branch win-sched-debug only; delete with the branch).
+#
+# On Windows, the R package `highs` ends R with a segmentation fault when
+# HiGHS's thread scheduler is reset while it has more than one thread. These
+# jobs look for the cause with HiGHS alone (no R), built three ways, and then
+# take a stack trace of the crash in R itself.
+on:
+  push:
+    branches: [win-sched-debug]
+  workflow_dispatch:
+
+name: win-sched-debug
+
+permissions: read-all
+
+jobs:
+  rtools:
+    name: HiGHS alone, R's toolchain (Rtools gcc, static runtime)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: 'release'
+
+      - name: Build HiGHS and the probes with R's compiler and flags, run them
+        shell: bash
+        run: |
+          rtools=$(cygpath -u "${RTOOLS45_HOME:-C:/rtools45}")
+          export PATH="$rtools/x86_64-w64-mingw32.static.posix/bin:$rtools/usr/bin:$PATH"
+          if ! command -v gdb >/dev/null 2>&1; then
+            /c/msys64/usr/bin/pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-gdb || true
+            export PATH="$PATH:/c/msys64/ucrt64/bin"
+          fi
+          export CC=gcc CXX=g++
+          export CFLAGS="$(R CMD config CFLAGS) -g"
+          export CXXFLAGS="$(R CMD config CXXFLAGS) -DNDEBUG -g"
+          export PROBE_CMAKE_ARGS="-DCMAKE_SHARED_LINKER_FLAGS=-static-libgcc"
+          bash .github/ci-debug/ci.sh ci-work "Unix Makefiles"
+
+  msys2:
+    name: HiGHS alone, MSYS2 UCRT64 gcc (shared runtime)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: >-
+            base-devel
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-cc
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-gdb
+
+      - uses: actions/checkout@v5
+
+      - name: Build HiGHS and the probes, run them
+        run: CFLAGS=-g CXXFLAGS=-g bash .github/ci-debug/ci.sh ci-work Ninja
+
+  msvc:
+    name: HiGHS alone, MSVC
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build HiGHS and the probes, run them
+        shell: bash
+        run: bash .github/ci-debug/ci.sh ci-work
+
+  r-gdb:
+    name: R, CRAN highs built from source with debug symbols, under gdb
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: 'release'
+
+      - name: Install highs from its CRAN source, with debug symbols
+        shell: bash
+        run: |
+          export DEBUG=T
+          Rscript -e 'install.packages(c("Rcpp", "checkmate"), repos = "https://cloud.r-project.org")'
+          Rscript -e 'download.packages("highs", destdir = ".", type = "source", repos = "https://cloud.r-project.org")'
+          ls -l highs_*.tar.gz
+          sha256sum highs_*.tar.gz
+          if ! MAKEFLAGS=-j4 R CMD INSTALL --debug --no-multiarch highs_*.tar.gz > install.log 2>&1; then
+            tail -n 100 install.log
+            exit 1
+          fi
+          grep 'HighsTaskExecutor.cpp' install.log | grep -v 'Building' | head -n 1 | cut -c 1-1500
+          grep 'highs.dll' install.log | cut -c 1-800
+          tail -n 5 install.log
+
+      - name: Probe, plain
+        continue-on-error: true
+        shell: bash
+        run: Rscript .github/ci-debug/r_probe.R
+
+      - name: Probe, under gdb
+        shell: bash
+        run: |
+          rtools=$(cygpath -u "${RTOOLS45_HOME:-C:/rtools45}")
+          export PATH="$rtools/x86_64-w64-mingw32.static.posix/bin:$rtools/usr/bin:$PATH"
+          if ! command -v gdb >/dev/null 2>&1; then
+            /c/msys64/usr/bin/pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-gdb || true
+            export PATH="$PATH:/c/msys64/ucrt64/bin"
+          fi
+          command -v gdb
+          rterm="$(cygpath -u "$(Rscript -e 'cat(R.home("bin"))')")/Rterm.exe"
+          ls -l "$rterm"
+          gdb -batch -ex run -ex bt -ex 'info threads' -ex 'thread apply all bt' \
+            -ex 'info sharedlibrary' --args "$rterm" --no-echo --no-restore \
+            --file=.github/ci-debug/r_probe.R
