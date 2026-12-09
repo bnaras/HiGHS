@@ -1,0 +1,56 @@
+diff --git a/highs/parallel/HighsTaskExecutor.cpp b/highs/parallel/HighsTaskExecutor.cpp
+index 585be1198f..a818dc77fb 100644
+--- a/highs/parallel/HighsTaskExecutor.cpp
++++ b/highs/parallel/HighsTaskExecutor.cpp
+@@ -168,3 +168,22 @@ void HighsTaskExecutor::ExecutorHandle::dispose() {
+ 
+   ptr = nullptr;
+ }
++
++// Only the thread that creates an executor needs its handle disposed of when
++// it ends: a worker thread disposes of its own handle at the end of
++// run_worker(). So the destructor that does it belongs to an object that
++// exists only in threads that have called initialize(), and the handle itself
++// has none.
++//
++// This matters with GCC's emulated thread-local storage on MinGW-w64 (the
++// toolchain of R on Windows, for one). There, a thread's thread_local objects
++// are freed before their destructors run (GCC bug 80816), so a destructor of
++// the handle would read freed memory in every worker thread that ends. The
++// object below has no members to read; it looks the handle up again.
++void HighsTaskExecutor::disposeAtThreadExit() {
++  struct DisposeAtThreadExit {
++    ~DisposeAtThreadExit() { threadLocalExecutorHandle().dispose(); }
++  };
++  static thread_local DisposeAtThreadExit disposeAtThreadExit;
++  (void)disposeAtThreadExit;
++}
+diff --git a/highs/parallel/HighsTaskExecutor.h b/highs/parallel/HighsTaskExecutor.h
+index ce5514dd6c..f2e5780e60 100644
+--- a/highs/parallel/HighsTaskExecutor.h
++++ b/highs/parallel/HighsTaskExecutor.h
+@@ -29,10 +29,15 @@ class HighsTaskExecutor {
+     bool isMain{false};
+ 
+     void dispose();
+-    ~ExecutorHandle() { dispose(); }
++    // No destructor: the handle is a thread_local object, and it must stay
++    // trivially destructible. See disposeAtThreadExit().
+   };
+ 
+  private:
++  // Arranges for the calling thread's handle to be disposed of when the
++  // thread ends.
++  static void disposeAtThreadExit();
++
+ #ifdef _WIN32
+   static HighsSplitDeque*& threadLocalWorkerDeque();
+   static ExecutorHandle& threadLocalExecutorHandle();
+@@ -164,6 +169,7 @@ class HighsTaskExecutor {
+       executorHandle.isMain = true;
+       executorHandle.ptr = new (cache_aligned::alloc(sizeof(HighsTaskExecutor)))
+           HighsTaskExecutor(numThreads);
++      disposeAtThreadExit();
+     }
+   }
+ 

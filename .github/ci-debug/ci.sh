@@ -116,6 +116,8 @@ run ./sched_exe 1
 run ./host "$(library sched_dll)" 1
 run ./sched_exe 0
 run ./host "$(library sched_dll)" 0
+run ./owner_exe 3
+run ./host "$(library owner_dll)" 3
 
 # With PROBE_GDB_TRACE=1 and a gdb: the DLL probes again under gdb with the
 # breakpoints of trace.gdb, and the runtime's thread_local symbols.
@@ -129,6 +131,9 @@ if [ -n "$PROBE_GDB_TRACE" ] && command -v gdb >/dev/null 2>&1; then
     echo
     echo "=== GDB TRACE ./host $(library sched_dll) 1"
     gdb -batch -x "$here/trace.gdb" --args ./host "$(library sched_dll)" 1
+    echo
+    echo "=== GDB TRACE ./host $(library owner_dll) 2"
+    gdb -batch -x "$here/trace.gdb" --args ./host "$(library owner_dll)" 2
 fi
 
 echo

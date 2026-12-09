@@ -1,9 +1,13 @@
 # TEMPORARY (branch win-sched-debug only; delete with the branch).
 #
 # On Windows, the R package `highs` ends R with a segmentation fault when
-# HiGHS's thread scheduler is reset while it has more than one thread. These
-# jobs look for the cause with HiGHS alone (no R), built three ways, and then
-# take a stack trace of the crash in R itself.
+# HiGHS's thread scheduler is reset while it has more than one thread. The
+# cause: with R's compiler (Rtools gcc, emulated thread-local storage), a
+# thread's thread_local objects are freed before their destructors run, and
+# HiGHS's scheduler handle is such an object.
+#
+# Every job runs twice: with HiGHS as it is (fix: no), and with the candidate
+# fix .github/ci-debug/fix.patch applied (fix: yes).
 on:
   push:
     branches: [win-sched-debug]
@@ -15,11 +19,23 @@ permissions: read-all
 
 jobs:
   rtools:
-    name: HiGHS alone, R's toolchain (Rtools gcc, static runtime)
+    name: HiGHS alone, R's toolchain (Rtools gcc), fix ${{ matrix.fix }}
     runs-on: windows-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        fix: ['no', 'yes']
     steps:
+      # Unix line ends, so that the patch applies to the R package's sources too.
+      - run: git config --global core.autocrlf false
+
       - uses: actions/checkout@v5
+
+      - name: Apply the candidate fix
+        if: matrix.fix == 'yes'
+        shell: bash
+        run: git apply --verbose .github/ci-debug/fix.patch
 
       - uses: r-lib/actions/setup-r@v2
         with:
@@ -42,12 +58,13 @@ jobs:
           bash .github/ci-debug/ci.sh ci-work "Unix Makefiles"
 
   msys2:
-    name: HiGHS alone, MSYS2 UCRT64 gcc (shared runtime)
+    name: HiGHS alone, MSYS2 UCRT64 gcc, fix ${{ matrix.fix }}
     runs-on: windows-latest
     timeout-minutes: 60
-    defaults:
-      run:
-        shell: msys2 {0}
+    strategy:
+      fail-fast: false
+      matrix:
+        fix: ['no', 'yes']
     steps:
       - uses: msys2/setup-msys2@v2
         with:
@@ -59,42 +76,142 @@ jobs:
             mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-gdb
 
+      # Unix line ends, so that the patch applies to the R package's sources too.
+      - run: git config --global core.autocrlf false
+
       - uses: actions/checkout@v5
+
+      - name: Apply the candidate fix
+        if: matrix.fix == 'yes'
+        shell: bash
+        run: git apply --verbose .github/ci-debug/fix.patch
 
       - name: Build HiGHS and the probes, run them
-        run: CFLAGS=-g CXXFLAGS=-g bash .github/ci-debug/ci.sh ci-work Ninja
+        shell: msys2 {0}
+        run: CFLAGS=-g CXXFLAGS=-g PROBE_GDB_TRACE=1 bash .github/ci-debug/ci.sh ci-work Ninja
 
   msvc:
-    name: HiGHS alone, MSVC
+    name: HiGHS alone, MSVC, fix ${{ matrix.fix }}
     runs-on: windows-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        fix: ['no', 'yes']
     steps:
+      # Unix line ends, so that the patch applies to the R package's sources too.
+      - run: git config --global core.autocrlf false
+
       - uses: actions/checkout@v5
+
+      - name: Apply the candidate fix
+        if: matrix.fix == 'yes'
+        shell: bash
+        run: git apply --verbose .github/ci-debug/fix.patch
 
       - name: Build HiGHS and the probes, run them
         shell: bash
         run: bash .github/ci-debug/ci.sh ci-work
 
-  r-gdb:
-    name: R, CRAN highs built from source with debug symbols, under gdb
+  # The update of the R package to HiGHS 1.16.1 (its source package is
+  # .github/ci-debug/highs_1.16.1-1.tar.gz), with all of its tests, two ways:
+  #   skip: the two tests that reset a scheduler of more than one thread do
+  #         not run on Windows (.github/ci-debug/test_misc-features.R);
+  #   fix:  the tests as they are, and the candidate fix in the bundled HiGHS.
+  r-update:
+    name: R, highs 1.16.1-1, all tests, ${{ matrix.variant }}
     runs-on: windows-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ['skip', 'fix']
     steps:
+      # Unix line ends, so that the patch applies to the R package's sources too.
+      - run: git config --global core.autocrlf false
+
       - uses: actions/checkout@v5
 
       - uses: r-lib/actions/setup-r@v2
         with:
           r-version: 'release'
 
-      - name: Install highs from its CRAN source, with debug symbols
+      - name: Unpack the source package
         shell: bash
         run: |
-          export DEBUG=T
+          Rscript -e 'install.packages(c("Rcpp", "checkmate", "tinytest"), repos = "https://cloud.r-project.org")'
+          sha256sum .github/ci-debug/highs_1.16.1-1.tar.gz
+          mkdir rpkg
+          tar -xzf .github/ci-debug/highs_1.16.1-1.tar.gz -C rpkg
+
+      - name: Skip the two scheduler reset tests on Windows
+        if: matrix.variant == 'skip'
+        shell: bash
+        run: |
+          diff rpkg/highs/inst/tinytest/test_misc-features.R .github/ci-debug/test_misc-features.R || true
+          cp .github/ci-debug/test_misc-features.R rpkg/highs/inst/tinytest/test_misc-features.R
+
+      - name: Apply the candidate fix to the HiGHS sources inside the package
+        if: matrix.variant == 'fix'
+        shell: bash
+        run: |
+          patch -p1 -d rpkg/highs/inst/HiGHS < .github/ci-debug/fix.patch
+          grep -n 'disposeAtThreadExit\|~ExecutorHandle' rpkg/highs/inst/HiGHS/highs/parallel/HighsTaskExecutor.*
+
+      - name: Install highs
+        shell: bash
+        run: |
+          if ! MAKEFLAGS=-j4 R CMD INSTALL --no-multiarch rpkg/highs > install.log 2>&1; then
+            tail -n 100 install.log
+            exit 1
+          fi
+          tail -n 5 install.log
+
+      - name: All tests of the package
+        shell: bash
+        run: Rscript -e 'r <- tinytest::test_package("highs"); print(summary(r)); if (!tinytest::all_pass(r)) quit(status = 1)'
+
+  r:
+    name: R, CRAN highs built from source, fix ${{ matrix.fix }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        fix: ['no', 'yes']
+    steps:
+      # Unix line ends, so that the patch applies to the R package's sources too.
+      - run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v5
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: 'release'
+
+      - name: Get the CRAN source of highs
+        shell: bash
+        run: |
           Rscript -e 'install.packages(c("Rcpp", "checkmate"), repos = "https://cloud.r-project.org")'
           Rscript -e 'download.packages("highs", destdir = ".", type = "source", repos = "https://cloud.r-project.org")'
           ls -l highs_*.tar.gz
           sha256sum highs_*.tar.gz
-          if ! MAKEFLAGS=-j4 R CMD INSTALL --debug --no-multiarch highs_*.tar.gz > install.log 2>&1; then
+          mkdir rpkg
+          tar -xzf highs_*.tar.gz -C rpkg
+
+      - name: Apply the candidate fix to the HiGHS sources inside the package
+        if: matrix.fix == 'yes'
+        shell: bash
+        run: |
+          patch --version | head -n 1
+          patch -p1 -d rpkg/highs/inst/HiGHS < .github/ci-debug/fix.patch
+          grep -n 'disposeAtThreadExit\|~ExecutorHandle' rpkg/highs/inst/HiGHS/highs/parallel/HighsTaskExecutor.*
+
+      - name: Install highs, with debug symbols
+        shell: bash
+        run: |
+          export DEBUG=T
+          if ! MAKEFLAGS=-j4 R CMD INSTALL --debug --no-multiarch rpkg/highs > install.log 2>&1; then
             tail -n 100 install.log
             exit 1
           fi
@@ -102,6 +219,7 @@ jobs:
           grep 'highs.dll' install.log | cut -c 1-800
           tail -n 5 install.log
 
+      # With fix: no, R ends here with a segmentation fault.
       - name: Probe, plain
         continue-on-error: true
         shell: bash
