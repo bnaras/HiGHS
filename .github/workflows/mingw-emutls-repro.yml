@@ -111,7 +111,7 @@ jobs:
             return 0;
           }
           EOF
-          g++ -g repro.cpp -Iinstall/include/highs -Linstall/lib -lhighs -o repro.exe
+          g++ -g -static repro.cpp -Iinstall/include/highs -Linstall/lib -lhighs -o repro.exe
 
       # The freed memory still holds its old contents, so this passes.
       - name: Run the program
