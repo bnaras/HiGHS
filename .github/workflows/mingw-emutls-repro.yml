@@ -54,11 +54,11 @@ jobs:
           +// exists only in threads that have called initialize(), and the handle itself
           +// has none.
           +//
-          +// This matters with GCC's emulated thread-local storage on MinGW-w64 (the
-          +// toolchain of R on Windows, for one). There, a thread's thread_local objects
-          +// are freed before their destructors run (GCC bug 80816), so a destructor of
-          +// the handle would read freed memory in every worker thread that ends. The
-          +// object below has no members to read; it looks the handle up again.
+          +// This matters with GCC's emulated thread-local storage on MinGW-w64. There,
+          +// a thread's thread_local objects are freed before their destructors run
+          +// (GCC bug 80816), so a destructor of the handle would read freed memory in
+          +// every worker thread that ends. The object below has no members to read; it
+          +// looks the handle up again.
           +void HighsTaskExecutor::disposeAtThreadExit() {
           +  struct DisposeAtThreadExit {
           +    ~DisposeAtThreadExit() { threadLocalExecutorHandle().dispose(); }
