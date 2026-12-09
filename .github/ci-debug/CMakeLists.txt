@@ -38,8 +38,16 @@ add_library(tls_dll SHARED tls_probe.cpp)
 target_compile_definitions(tls_dll PRIVATE PROBE_DLL)
 target_link_libraries(tls_dll PRIVATE Threads::Threads)
 
-# sched_dll.dll, owner_dll.dll and tls_dll.dll, with no "lib" in front.
-set_target_properties(sched_dll owner_dll tls_dll PROPERTIES PREFIX "")
+# The short program of the report to HiGHS, and its statements in a DLL.
+add_executable(repro repro.cpp)
+target_link_libraries(repro PRIVATE highs::highs)
+
+add_library(repro_dll SHARED repro_dll.cpp)
+target_link_libraries(repro_dll PRIVATE highs::highs)
+
+# sched_dll.dll, owner_dll.dll, tls_dll.dll and repro_dll.dll, with no "lib"
+# in front.
+set_target_properties(sched_dll owner_dll tls_dll repro_dll PROPERTIES PREFIX "")
 
 add_executable(host host.c)
 target_link_libraries(host PRIVATE ${CMAKE_DL_LIBS})

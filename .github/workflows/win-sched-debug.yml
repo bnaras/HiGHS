@@ -6,11 +6,17 @@
 # thread's thread_local objects are freed before their destructors run, and
 # HiGHS's scheduler handle is such an object.
 #
-# This run checks the final source package of the R package's update to HiGHS
-# 1.16.1 (.github/ci-debug/highs_1.16.1-1.tar.gz), which has the fix in its
-# bundled HiGHS, exactly as it is: nothing is patched here. The runs that
-# found the cause and compared HiGHS with and without the fix are the earlier
-# commits of this branch.
+# This run asks which other compilers show it, with a short program
+# (.github/ci-debug/repro.cpp) and HiGHS as it is (fix: no) or with the fix
+# .github/ci-debug/fix.patch (fix: yes):
+#   - R's compiler, as the known case;
+#   - MSYS2's gcc (UCRT64 and MINGW64), which HiGHS's own CI uses;
+#   - the gcc that GitHub's Windows runners come with.
+# The last two with the compiler's own choice of runtime libraries, and with
+# -static, which is how R's compiler links.
+#
+# The earlier commits of this branch found the cause and checked the R
+# package with the fix.
 on:
   push:
     branches: [win-sched-debug]
@@ -21,112 +27,101 @@ name: win-sched-debug
 permissions: read-all
 
 jobs:
-  r-final:
-    name: R ${{ matrix.r }}, highs 1.16.1-1 as it is
+  rtools:
+    name: R's compiler (Rtools gcc), fix ${{ matrix.fix }}
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        r: ['release', 'devel', 'oldrel-1']
+        fix: ['no', 'yes']
     steps:
       - run: git config --global core.autocrlf false
 
       - uses: actions/checkout@v5
 
+      - name: Apply the fix
+        if: matrix.fix == 'yes'
+        shell: bash
+        run: git apply --verbose .github/ci-debug/fix.patch
+
       - uses: r-lib/actions/setup-r@v2
         with:
-          r-version: ${{ matrix.r }}
+          r-version: 'release'
 
-      - uses: r-lib/actions/setup-pandoc@v2
-
-      - name: The source package and what it needs
+      - name: Build HiGHS and the programs with R's compiler and flags, run them
         shell: bash
         run: |
-          sha256sum .github/ci-debug/highs_1.16.1-1.tar.gz
-          Rscript -e 'install.packages(c("Rcpp", "checkmate", "tinytest", "knitr", "rmarkdown", "Matrix"), repos = "https://cloud.r-project.org")'
-          Rscript -e 'cat(R.version.string, "\n")'
-          echo "=== the fix in the bundled HiGHS"
-          tar -xzOf .github/ci-debug/highs_1.16.1-1.tar.gz highs/inst/HiGHS/highs/parallel/HighsTaskExecutor.h \
-            | grep -n 'disposeAtThreadExit\|~ExecutorHandle'
-
-      - name: Install highs
-        shell: bash
-        run: |
-          if ! MAKEFLAGS=-j4 R CMD INSTALL --no-multiarch .github/ci-debug/highs_1.16.1-1.tar.gz > install.log 2>&1; then
-            tail -n 100 install.log
-            exit 1
-          fi
-          echo "=== the compiler"
-          grep -a -m 3 -i 'compiler identification\|using C++ compiler' install.log || true
-          tail -n 5 install.log
-
-      # Three times, each in a new R process.
-      - name: All tests of the package
-        shell: bash
-        run: |
-          for i in 1 2 3; do
-            echo "=== TESTS, run $i of 3"
-            Rscript .github/ci-debug/r_tests.R > tests.log 2>&1 || { cat tests.log; exit 1; }
-            grep -a 'RESULTS:\|TESTS DONE' tests.log
-            grep -a -q 'TESTS DONE' tests.log
-          done
-
-      # Resets of schedulers of 2, 3 and 4 threads, five cycles.
-      - name: Reset probe, plain, five times
-        shell: bash
-        run: |
-          for i in 1 2 3 4 5; do
-            echo "=== PROBE, run $i of 5"
-            Rscript .github/ci-debug/r_probe.R > probe.log 2>&1 || { cat probe.log; exit 1; }
-            head -n 1 probe.log
-            tail -n 2 probe.log
-            grep -a -q 'PROBE DONE' probe.log
-          done
-
-      # The Windows debug heap overwrites freed memory, so a use of freed
-      # memory does not pass by luck here.
-      - name: Reset probe and tests under gdb, no breakpoints
-        if: matrix.r == 'release'
-        shell: bash
-        run: |
-          for d in /c/rtools4*; do
-            if [ -d "$d/usr/bin" ]; then
-              export PATH="$d/x86_64-w64-mingw32.static.posix/bin:$d/usr/bin:$PATH"
-            fi
-          done
+          rtools=$(cygpath -u "${RTOOLS45_HOME:-C:/rtools45}")
+          export PATH="$rtools/x86_64-w64-mingw32.static.posix/bin:$rtools/usr/bin:$PATH"
           if ! command -v gdb >/dev/null 2>&1; then
             /c/msys64/usr/bin/pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-gdb || true
             export PATH="$PATH:/c/msys64/ucrt64/bin"
           fi
-          command -v gdb
-          g++ --version | head -n 1 || true
-          rterm="$(cygpath -u "$(Rscript -e 'cat(R.home("bin"))')")/Rterm.exe"
-          ls -l "$rterm"
-          export GDB_PLAIN_STRICT=1
-          echo "=== GDB PLAIN, the reset probe, 5 runs"
-          GDB_PLAIN_TAIL=1 bash .github/ci-debug/gdb_plain.sh 5 "$rterm" --no-echo --no-restore \
-            --file=.github/ci-debug/r_probe.R
-          echo "=== GDB PLAIN, all tests of the package, 2 runs"
-          GDB_PLAIN_LIMIT=900 GDB_PLAIN_TAIL=2 bash .github/ci-debug/gdb_plain.sh 2 "$rterm" --no-echo --no-restore \
-            --file=.github/ci-debug/r_tests.R
+          export CC=gcc CXX=g++
+          export CFLAGS="$(R CMD config CFLAGS) -g"
+          export CXXFLAGS="$(R CMD config CXXFLAGS) -DNDEBUG -g"
+          bash .github/ci-debug/survey.sh survey-work "Unix Makefiles" rtools rtools
 
-      # The package leaves its tests/ directory out of the source package
-      # (.Rbuildignore), so R CMD check on it runs no tests. The package in
-      # with_tests/ is the same sources built without that one line of
-      # .Rbuildignore: R CMD check runs the tests, as it would on CRAN if the
-      # directory were included.
-      - name: R CMD check --as-cran, with the tests
+  msys2:
+    name: MSYS2 ${{ matrix.msystem }} gcc, fix ${{ matrix.fix }}
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        msystem: [UCRT64, MINGW64]
+        fix: ['no', 'yes']
+        include:
+          - msystem: UCRT64
+            target-prefix: mingw-w64-ucrt-x86_64
+          - msystem: MINGW64
+            target-prefix: mingw-w64-x86_64
+    steps:
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.msystem }}
+          install: >-
+            base-devel
+            ${{ matrix.target-prefix }}-cmake
+            ${{ matrix.target-prefix }}-cc
+            ${{ matrix.target-prefix }}-ninja
+            ${{ matrix.target-prefix }}-gdb
+
+      - run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v5
+
+      - name: Apply the fix
+        if: matrix.fix == 'yes'
+        shell: bash
+        run: git apply --verbose .github/ci-debug/fix.patch
+
+      - name: Build HiGHS and the programs, run them
+        shell: msys2 {0}
+        run: CFLAGS=-g CXXFLAGS=-g bash .github/ci-debug/survey.sh survey-work Ninja msys2-${{ matrix.msystem }} default static
+
+  runner-gcc:
+    name: The runner's gcc, fix ${{ matrix.fix }}
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        fix: ['no', 'yes']
+    steps:
+      - run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v5
+
+      - name: Apply the fix
+        if: matrix.fix == 'yes'
+        shell: bash
+        run: git apply --verbose .github/ci-debug/fix.patch
+
+      - name: Build HiGHS and the programs, run them
         shell: bash
         run: |
-          sha256sum .github/ci-debug/with_tests/highs_1.16.1-1.tar.gz
-          MAKEFLAGS=-j4 R CMD check --as-cran --no-manual --no-multiarch \
-            .github/ci-debug/with_tests/highs_1.16.1-1.tar.gz \
-            || echo "=== R CMD check exit code $?"
-          echo "=== 00check.log"
-          cat highs.Rcheck/00check.log
-          echo "=== the end of tests/highs.Rout"
-          tail -n 6 highs.Rcheck/tests/highs.Rout* | cut -c 1-200
-          grep -a 'All ok, [0-9]* results' highs.Rcheck/tests/highs.Rout
-          grep '^Status:' highs.Rcheck/00check.log
-          if grep '^Status:' highs.Rcheck/00check.log | grep -q 'ERROR\|WARNING'; then exit 1; fi
+          export PATH="/c/mingw64/bin:$PATH"
+          export CC=gcc CXX=g++ CFLAGS=-g CXXFLAGS=-g
+          bash .github/ci-debug/survey.sh survey-work Ninja runner-gcc default static
