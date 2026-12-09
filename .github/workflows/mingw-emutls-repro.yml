@@ -1,0 +1,125 @@
+# Reproduces a segmentation fault when a scheduler worker thread ends, with a
+# GCC for MinGW-w64 that emulates thread-local storage.
+#
+# Nothing is installed: the compiler and the debugger are the ones that
+# GitHub's Windows runners come with (C:\mingw64, GCC 15.2). The job "as it is"
+# fails under gdb; the job "with the suggested change" passes.
+name: mingw-emutls-repro
+
+on: [push, workflow_dispatch]
+
+permissions: read-all
+
+jobs:
+  repro:
+    name: ExecutorHandle ${{ matrix.handle }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        handle: [as it is, with the suggested change]
+    defaults:
+      run:
+        shell: bash
+    env:
+      CC: gcc
+      CXX: g++
+      CFLAGS: -g
+      CXXFLAGS: -g
+    steps:
+      - run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v6
+        with:
+          repository: ERGO-Code/HiGHS
+          ref: latest
+
+      - name: Use the runner's own GCC and gdb
+        run: echo 'C:\mingw64\bin' >> "$GITHUB_PATH"
+
+      - name: Apply the suggested change
+        if: matrix.handle == 'with the suggested change'
+        run: |
+          git apply --verbose <<'EOF'
+          diff --git a/highs/parallel/HighsTaskExecutor.cpp b/highs/parallel/HighsTaskExecutor.cpp
+          --- a/highs/parallel/HighsTaskExecutor.cpp
+          +++ b/highs/parallel/HighsTaskExecutor.cpp
+          @@ -170 +170,20 @@ void HighsTaskExecutor::ExecutorHandle::dispose() {
+           }
+          +
+          +// Only the thread that creates an executor needs its handle disposed of when
+          +// it ends: a worker thread disposes of its own handle at the end of
+          +// run_worker(). So the destructor that does it belongs to an object that
+          +// exists only in threads that have called initialize(), and the handle itself
+          +// has none.
+          +//
+          +// This matters with GCC's emulated thread-local storage on MinGW-w64 (the
+          +// toolchain of R on Windows, for one). There, a thread's thread_local objects
+          +// are freed before their destructors run (GCC bug 80816), so a destructor of
+          +// the handle would read freed memory in every worker thread that ends. The
+          +// object below has no members to read; it looks the handle up again.
+          +void HighsTaskExecutor::disposeAtThreadExit() {
+          +  struct DisposeAtThreadExit {
+          +    ~DisposeAtThreadExit() { threadLocalExecutorHandle().dispose(); }
+          +  };
+          +  static thread_local DisposeAtThreadExit disposeAtThreadExit;
+          +  (void)disposeAtThreadExit;
+          +}
+          diff --git a/highs/parallel/HighsTaskExecutor.h b/highs/parallel/HighsTaskExecutor.h
+          --- a/highs/parallel/HighsTaskExecutor.h
+          +++ b/highs/parallel/HighsTaskExecutor.h
+          @@ -31,3 +31,4 @@ class HighsTaskExecutor {
+               void dispose();
+          -    ~ExecutorHandle() { dispose(); }
+          +    // No destructor: the handle is a thread_local object, and it must stay
+          +    // trivially destructible. See disposeAtThreadExit().
+             };
+          @@ -35,2 +36,6 @@ class HighsTaskExecutor {
+            private:
+          +  // Arranges for the calling thread's handle to be disposed of when the
+          +  // thread ends.
+          +  static void disposeAtThreadExit();
+          +
+           #ifdef _WIN32
+          @@ -166,2 +171,3 @@ class HighsTaskExecutor {
+                     HighsTaskExecutor(numThreads);
+          +      disposeAtThreadExit();
+               }
+          EOF
+
+      - name: Build HiGHS as a static library
+        run: |
+          git log -1 --format='HiGHS %h %ad' --date=short
+          g++ --version | head -n 1
+          cmake -S . -B build -G Ninja -DCMAKE_INSTALL_PREFIX="$(cygpath -m "$PWD/install")" \
+            -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF -DBUILD_EXAMPLES=OFF -DZLIB=OFF
+          cmake --build build --target install --parallel
+
+      - name: Build the program
+        run: |
+          cat > repro.cpp <<'EOF'
+          #include "Highs.h"
+          int main() {
+            Highs highs;
+            highs.setOptionValue("output_flag", false);
+            highs.setOptionValue("threads", 2);
+            highs.addVar(0.0, kHighsInf);
+            highs.changeColCost(0, 1.0);
+            highs.run();
+            Highs::resetThreadScheduler(true);  // the worker thread ends here
+            return 0;
+          }
+          EOF
+          g++ -g repro.cpp -Iinstall/include/highs -Linstall/lib -lhighs -o repro.exe
+
+      # The freed memory still holds its old contents, so this passes.
+      - name: Run the program
+        run: ./repro.exe && echo "ended with exit code 0"
+
+      # A process started by a debugger gets the Windows debug heap, which
+      # overwrites freed memory.
+      - name: Run the program under gdb
+        run: |
+          gdb -batch -ex run -ex bt ./repro.exe 2>&1 | tee gdb.log
+          grep -q 'exited normally' gdb.log

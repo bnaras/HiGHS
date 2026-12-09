@@ -17,9 +17,9 @@
 #
 # The earlier commits of this branch found the cause and checked the R
 # package with the fix.
+# Not on a push any more: the result is in the run of commit 5e5de3578e, and
+# mingw-emutls-repro.yml is the short form of it.
 on:
-  push:
-    branches: [win-sched-debug]
   workflow_dispatch:
 
 name: win-sched-debug
