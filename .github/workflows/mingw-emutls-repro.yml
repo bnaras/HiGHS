@@ -118,8 +118,9 @@ jobs:
         run: ./repro.exe && echo "ended with exit code 0"
 
       # A process started by a debugger gets the Windows debug heap, which
-      # overwrites freed memory.
+      # overwrites freed memory. (gdb's own exit code is not used: it is 1
+      # when there is no stack left to print.)
       - name: Run the program under gdb
         run: |
-          gdb -batch -ex run -ex bt ./repro.exe 2>&1 | tee gdb.log
+          gdb -batch -ex run -ex bt ./repro.exe 2>&1 | tee gdb.log || true
           grep -q 'exited normally' gdb.log
