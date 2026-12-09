@@ -38,4 +38,17 @@ run("S2 run, threads = 2", s2)
 reset("R2 (2-thread scheduler)")
 s3 <- new_lp_solver(1L)
 run("S3 run, threads = 1", s3)
+
+## Larger schedulers, several times: 4 threads (3 worker threads end at the
+## reset), then 2, then 3.
+solvers <- list(s1, s2, s3)
+for (cycle in 1:5) {
+  for (threads in c(4L, 2L, 3L)) {
+    reset(sprintf("cycle %d, before threads = %d", cycle, threads))
+    s <- new_lp_solver(threads)
+    solvers[[length(solvers) + 1L]] <- s
+    run(sprintf("cycle %d run, threads = %d", cycle, threads), s)
+  }
+}
+reset("last (3-thread scheduler)")
 say("PROBE DONE")

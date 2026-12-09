@@ -9,6 +9,8 @@
 # Environment:
 #   PROBE_JOBS         parallel build jobs (default 4)
 #   PROBE_CMAKE_ARGS   extra cmake arguments for the probes
+#   PROBE_GDB_PLAIN    number of runs of each DLL probe under gdb, no breakpoints
+#   PROBE_GDB_TRACE    if set, the DLL probes under gdb with trace.gdb
 #
 # The compiler and its flags come from CC, CXX, CFLAGS, CXXFLAGS, as usual.
 
@@ -104,8 +106,7 @@ run() {
         failed=1
         if command -v gdb >/dev/null 2>&1; then
             echo "=== GDB $*"
-            gdb -batch -ex run -ex bt -ex 'info threads' \
-                -ex 'thread apply all bt' -ex 'info sharedlibrary' --args "$@"
+            bash "$here/gdb_plain.sh" 1 "$@"
         fi
     fi
 }
@@ -119,21 +120,38 @@ run ./host "$(library sched_dll)" 0
 run ./owner_exe 3
 run ./host "$(library owner_dll)" 3
 
+# With PROBE_GDB_PLAIN=<runs> and a gdb: the DLL probes <runs> times each
+# under gdb with no breakpoints (gdb_plain.sh).  The probe with no HiGHS is
+# the control: where the compiler's runtime has the defect, it does not end
+# normally.
+if [ -n "$PROBE_GDB_PLAIN" ] && command -v gdb >/dev/null 2>&1; then
+    for probe in "tls_dll 1" "sched_dll 1" "sched_dll 0" "owner_dll 2"; do
+        set -- $probe
+        echo
+        echo "=== GDB PLAIN ./host $(library "$1") $2"
+        bash "$here/gdb_plain.sh" "$PROBE_GDB_PLAIN" ./host "$(library "$1")" "$2" | tee gdb_plain.log
+        summary="$summary$(grep 'GDB PLAIN RESULT' gdb_plain.log)
+"
+    done
+fi
+
 # With PROBE_GDB_TRACE=1 and a gdb: the DLL probes again under gdb with the
 # breakpoints of trace.gdb, and the runtime's thread_local symbols.
 if [ -n "$PROBE_GDB_TRACE" ] && command -v gdb >/dev/null 2>&1; then
+    limit=()
+    if timeout --version 2>/dev/null | grep -q -i coreutils; then
+        limit=(timeout -k 10 300)
+    fi
     echo
     echo "=== SYMBOLS in $(library sched_dll)"
     nm "$(library sched_dll)" | grep -i 'emutls\|cxa_thread_atexit\|tls_atexit' | head -n 40
-    echo
-    echo "=== GDB TRACE ./host $(library tls_dll) 1"
-    gdb -batch -x "$here/trace.gdb" --args ./host "$(library tls_dll)" 1
-    echo
-    echo "=== GDB TRACE ./host $(library sched_dll) 1"
-    gdb -batch -x "$here/trace.gdb" --args ./host "$(library sched_dll)" 1
-    echo
-    echo "=== GDB TRACE ./host $(library owner_dll) 2"
-    gdb -batch -x "$here/trace.gdb" --args ./host "$(library owner_dll)" 2
+    for probe in "tls_dll 1" "sched_dll 1" "owner_dll 2"; do
+        set -- $probe
+        echo
+        echo "=== GDB TRACE ./host $(library "$1") $2"
+        "${limit[@]}" gdb -batch -x "$here/trace.gdb" --args ./host "$(library "$1")" "$2"
+        echo "=== GDB TRACE exit code $?"
+    done
 fi
 
 echo
