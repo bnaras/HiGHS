@@ -111,12 +111,22 @@ jobs:
           GDB_PLAIN_LIMIT=900 GDB_PLAIN_TAIL=2 bash .github/ci-debug/gdb_plain.sh 2 "$rterm" --no-echo --no-restore \
             --file=.github/ci-debug/r_tests.R
 
-      - name: R CMD check
+      # The package leaves its tests/ directory out of the source package
+      # (.Rbuildignore), so R CMD check on it runs no tests. The package in
+      # with_tests/ is the same sources built without that one line of
+      # .Rbuildignore: R CMD check runs the tests, as it would on CRAN if the
+      # directory were included.
+      - name: R CMD check --as-cran, with the tests
         shell: bash
         run: |
-          MAKEFLAGS=-j4 R CMD check --no-manual --no-multiarch .github/ci-debug/highs_1.16.1-1.tar.gz \
+          sha256sum .github/ci-debug/with_tests/highs_1.16.1-1.tar.gz
+          MAKEFLAGS=-j4 R CMD check --as-cran --no-manual --no-multiarch \
+            .github/ci-debug/with_tests/highs_1.16.1-1.tar.gz \
             || echo "=== R CMD check exit code $?"
           echo "=== 00check.log"
           cat highs.Rcheck/00check.log
+          echo "=== the end of tests/highs.Rout"
+          tail -n 6 highs.Rcheck/tests/highs.Rout* | cut -c 1-200
+          grep -a 'All ok, [0-9]* results' highs.Rcheck/tests/highs.Rout
           grep '^Status:' highs.Rcheck/00check.log
           if grep '^Status:' highs.Rcheck/00check.log | grep -q 'ERROR\|WARNING'; then exit 1; fi
